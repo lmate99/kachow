@@ -13,7 +13,6 @@ import (
 	"strconv"
 )
 
-// PEM block types and headers used by kachow key files.
 const (
 	pemPublic  = "KACHOW PUBLIC KEY"
 	pemPrivate = "KACHOW PRIVATE KEY"
@@ -26,11 +25,10 @@ const (
 	hdrNonce      = "Nonce"
 
 	kdfName = "pbkdf2-sha256+aes-256-gcm"
-	// OWASP (2023) recommendation for PBKDF2-HMAC-SHA256.
+
 	kdfIterations = 600_000
 )
 
-// MarshalPublicKey encodes a public key as PEM.
 func MarshalPublicKey(k *PublicKey) []byte {
 	return pem.EncodeToMemory(&pem.Block{
 		Type: pemPublic,
@@ -42,7 +40,6 @@ func MarshalPublicKey(k *PublicKey) []byte {
 	})
 }
 
-// ParsePublicKey decodes a PEM public key.
 func ParsePublicKey(data []byte) (*PublicKey, error) {
 	b, _ := pem.Decode(data)
 	if b == nil || b.Type != pemPublic {
@@ -55,10 +52,6 @@ func ParsePublicKey(data []byte) (*PublicKey, error) {
 	return newPublicKey(alg, b.Bytes)
 }
 
-// MarshalPrivateKey encodes a private key as PEM. A non-empty password
-// encrypts the key with AES-256-GCM using a PBKDF2-SHA256 derived key; the
-// algorithm name is authenticated as associated data so it cannot be swapped.
-// An empty password stores the key unencrypted.
 func MarshalPrivateKey(k *PrivateKey, password []byte) ([]byte, error) {
 	raw := encodeParts(k.parts)
 	hdr := map[string]string{hdrAlgorithm: k.alg.name, hdrKeyID: k.pub.KeyID()}
@@ -84,16 +77,13 @@ func MarshalPrivateKey(k *PrivateKey, password []byte) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: pemPrivate, Headers: hdr, Bytes: raw}), nil
 }
 
-// ErrPasswordRequired is returned when an encrypted key is loaded without a password.
 var ErrPasswordRequired = errors.New("private key is encrypted: a password is required")
 
-// PrivateKeyEncrypted reports whether a PEM private key is password protected.
 func PrivateKeyEncrypted(data []byte) bool {
 	b, _ := pem.Decode(data)
 	return b != nil && b.Headers[hdrKDF] != ""
 }
 
-// ParsePrivateKey decodes (and if needed decrypts) a PEM private key.
 func ParsePrivateKey(data, password []byte) (*PrivateKey, error) {
 	b, _ := pem.Decode(data)
 	if b == nil || b.Type != pemPrivate {

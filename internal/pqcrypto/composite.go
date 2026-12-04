@@ -8,17 +8,8 @@ import (
 	"fmt"
 )
 
-// signingContext is the FIPS 204 / FIPS 205 context string for every kachow
-// signature, so kachow signatures cannot be confused with signatures the same
-// key made for another protocol.
 const signingContext = "kachow/v1"
 
-// componentMessage binds each component signature to the full composite
-// algorithm name. Without this, an attacker could strip the ML-DSA part out of
-// an "ml-dsa-65+ed25519" signature and present it as a valid signature for a
-// plain "ml-dsa-65" key with the same key material (a "stripping" attack).
-// The construction follows the idea of the IETF composite-signature drafts but
-// is NOT wire compatible with them.
 func componentMessage(alg string, msg []byte) []byte {
 	out := make([]byte, 0, len(signingContext)+len(alg)+len(msg)+16)
 	out = append(out, signingContext...)
@@ -28,20 +19,17 @@ func componentMessage(alg string, msg []byte) []byte {
 	return out
 }
 
-// PrivateKey is a composite private key.
 type PrivateKey struct {
 	alg   *Algorithm
 	parts [][]byte
 	pub   *PublicKey
 }
 
-// PublicKey is a composite public key.
 type PublicKey struct {
 	alg   *Algorithm
 	parts [][]byte
 }
 
-// GenerateKey creates a fresh composite key pair.
 func GenerateKey(alg *Algorithm) (*PrivateKey, error) {
 	priv := &PrivateKey{alg: alg, pub: &PublicKey{alg: alg}}
 	for _, c := range alg.parts {
@@ -55,13 +43,10 @@ func GenerateKey(alg *Algorithm) (*PrivateKey, error) {
 	return priv, nil
 }
 
-// Algorithm returns the key's algorithm.
 func (k *PrivateKey) Algorithm() *Algorithm { return k.alg }
 
-// Public returns the matching public key.
 func (k *PrivateKey) Public() *PublicKey { return k.pub }
 
-// Sign produces a composite signature: every component signs the message.
 func (k *PrivateKey) Sign(msg []byte) ([]byte, error) {
 	m := componentMessage(k.alg.name, msg)
 	var sigs [][]byte
@@ -75,10 +60,8 @@ func (k *PrivateKey) Sign(msg []byte) ([]byte, error) {
 	return encodeParts(sigs), nil
 }
 
-// Algorithm returns the key's algorithm.
 func (k *PublicKey) Algorithm() *Algorithm { return k.alg }
 
-// Verify checks a composite signature. ALL components must verify.
 func (k *PublicKey) Verify(msg, sig []byte) error {
 	sigs, err := decodeParts(sig, len(k.alg.parts))
 	if err != nil {
@@ -93,7 +76,6 @@ func (k *PublicKey) Verify(msg, sig []byte) error {
 	return nil
 }
 
-// KeyID is a stable fingerprint of the public key: sha256(alg || 0x00 || key).
 func (k *PublicKey) KeyID() string {
 	h := sha256.New()
 	h.Write([]byte(k.alg.name))
@@ -102,7 +84,6 @@ func (k *PublicKey) KeyID() string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// Equal reports whether two public keys are identical.
 func (k *PublicKey) Equal(o *PublicKey) bool { return o != nil && k.KeyID() == o.KeyID() }
 
 func newPublicKey(alg *Algorithm, raw []byte) (*PublicKey, error) {
@@ -134,7 +115,6 @@ func newPrivateKey(alg *Algorithm, raw []byte) (*PrivateKey, error) {
 	return priv, nil
 }
 
-// encodeParts concatenates byte strings, each prefixed with a 4-byte length.
 func encodeParts(parts [][]byte) []byte {
 	var out []byte
 	for _, p := range parts {

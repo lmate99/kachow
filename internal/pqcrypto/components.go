@@ -24,8 +24,6 @@ func init() {
 	register(ed25519Component{})
 }
 
-// ---------------------------------------------------------------- ML-DSA (FIPS 204)
-
 type mldsaComponent struct {
 	name   string
 	params mldsa.Parameters
@@ -37,7 +35,6 @@ func (c mldsaComponent) PQ() bool           { return true }
 func (c mldsaComponent) PublicKeySize() int { return c.params.PublicKeySize() }
 func (c mldsaComponent) SignatureSize() int { return c.params.SignatureSize() }
 
-// The private key is stored as the 32-byte FIPS 204 seed.
 func (c mldsaComponent) generate() ([]byte, []byte, error) {
 	sk, err := mldsa.GenerateKey(c.params)
 	if err != nil {
@@ -59,7 +56,7 @@ func (c mldsaComponent) sign(priv, msg []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Hedged (randomized) signing, as recommended by FIPS 204.
+
 	return sk.Sign(rand.Reader, msg, &mldsa.Options{Context: signingContext})
 }
 
@@ -70,8 +67,6 @@ func (c mldsaComponent) verify(pub, msg, sig []byte) bool {
 	}
 	return mldsa.Verify(pk, msg, sig, &mldsa.Options{Context: signingContext}) == nil
 }
-
-// ---------------------------------------------------------------- SLH-DSA (FIPS 205)
 
 type slhdsaComponent struct{ id slhdsa.ID }
 
@@ -136,8 +131,6 @@ func (c slhdsaComponent) verify(pub, msg, sig []byte) bool {
 	return slhdsa.Verify(pk, slhdsa.NewMessage(msg), sig, []byte(signingContext))
 }
 
-// ---------------------------------------------------------------- Ed25519 (classical)
-
 type ed25519Component struct{}
 
 func (ed25519Component) Name() string       { return "ed25519" }
@@ -146,7 +139,6 @@ func (ed25519Component) PQ() bool           { return false }
 func (ed25519Component) PublicKeySize() int { return ed25519.PublicKeySize }
 func (ed25519Component) SignatureSize() int { return ed25519.SignatureSize }
 
-// The private key is stored as the 32-byte RFC 8032 seed.
 func (ed25519Component) generate() ([]byte, []byte, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

@@ -2,11 +2,22 @@
 
 Post-quantum and hybrid signing for container images, online or fully offline.
 
-kachow works like `cosign sign --key` / `cosign verify --key`, with three differences:
+## Features
 
-1. **Hybrid and non-lattice post-quantum signatures.** You can combine ML-DSA (lattice), SLH-DSA (hash-based) and Ed25519 (classical) in a single signature. Every part must verify, so the signature stays secure as long as any one of the underlying assumptions holds.
-2. **Air-gapped verification.** You can verify an image that is in a `docker save` / `podman save` tar file, an OCI layout, or the local Docker or Podman cache, with no registry ([cosign#2985](https://github.com/sigstore/cosign/issues/2985)).
-3. **Idempotent signing.** `--skip-if-signed` skips signing only if the image already carries a signature that *verifies* with your key ([cosign#5215](https://github.com/sigstore/cosign/issues/5215)).
+- **Post-quantum signatures.** ML-DSA-44/65/87 (FIPS 204) and all 12 SLH-DSA parameter sets (FIPS 205).
+- **Hybrid signatures.** Combine lattice, hash-based and classical (Ed25519) algorithms, for example `ml-dsa-65+slh-dsa-sha2-128s+ed25519`. Every part must verify, and a part cut out of a hybrid signature does not pass as a standalone signature.
+- **Registry signing.** Signatures are stored as OCI 1.1 referrer artifacts next to the image, with a tag fallback for older registries. The image is never modified. A multi-arch image is covered by one signature.
+- **Trusted timestamps.** On by default: every signature gets an RFC 3161 timestamp from DigiCert's public timestamp server, proving when it was signed. Use your own server with `--timestamp-url`, or turn it off with `--timestamp off`.
+- **Offline signing.** Sign a local image and write a portable bundle file. With `--timestamp off`, no network services are needed.
+- **Offline verification.** Verify an image from a `docker save` / `podman save` tar file, an OCI layout folder, or the local Docker or Podman cache, without a registry.
+- **Tamper detection for local images.** Every layer is rehashed against the image config before a signature is accepted.
+- **`--skip-if-signed`.** Skips signing only if the image already has a signature that verifies with your key and covers this exact image.
+- **Signed annotations.** Add `-a key=value` when signing; require them when verifying.
+- **Multiple trusted keys.** Verification accepts any of several public keys, which helps with key rotation.
+- **Password-encrypted private keys.** AES-256-GCM with a PBKDF2-SHA256 derived key.
+- **Standard payload formats.** DSSE envelope and in-toto Statement v1.
+- **JSON output** for automation.
+- **Minimal, trusted dependencies.** Go standard library, Cloudflare CIRCL, go-containerregistry and digitorus/timestamp.
 
 > Status: a sketch or prototype. It has not been audited. Do not use it for production trust decisions yet.
 
@@ -46,8 +57,12 @@ kachow verify --key kachow.pub --bundle app.sig.json podman:registry.example.com
 # 5. Verify a local image against signatures published in a registry.
 kachow verify --key kachow.pub --signatures-from registry.example.com/app:1.0 docker-daemon:app:1.0
 
-# 6. Sign a local image with no registry involved (air-gapped build machine).
-kachow sign --key kachow.key --bundle app.sig.json docker-archive:app.tar
+# 6. Sign a local image with no registry or internet (air-gapped build machine).
+kachow sign --key kachow.key --bundle app.sig.json --timestamp off docker-archive:app.tar
+
+# 7. Timestamps: on by default. Use another server, or require them when verifying.
+kachow sign --key kachow.key --timestamp-url https://tsa.example.com/tsr --timestamp-roots tsa-root.pem registry.example.com/app:1.0
+kachow verify --key kachow.pub --require-timestamp registry.example.com/app:1.0
 ```
 
 Target syntax: a plain reference means a registry. Other targets use a prefix: `docker-archive:`, `oci:` (optionally with `@sha256:…`), `docker-daemon:`, or `podman:`. These prefixes follow skopeo/podman conventions.
@@ -56,7 +71,7 @@ Target syntax: a plain reference means a registry. Other targets use a prefix: `
 
 ### What is signed
 
-The payload is an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md), wrapped in a [DSSE envelope](https://github.com/secure-systems-lab/dsse), the same container formats Sigstore uses. The statement lists:
+The payload is an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md), wrapped in a [DSSE envelope](https://github.com/secure-systems-lab/dsse), both open standards. The statement lists:
 
 - the subject: the repository name plus the manifest or index digest
 - for every platform image, its **manifest digest** and its **config digest**
@@ -64,7 +79,7 @@ The payload is an [in-toto Statement v1](https://github.com/in-toto/attestation/
 
 ### Why config digests (offline verification)
 
-`docker save`, `podman save` and local image caches rewrite manifests: layers get decompressed or recompressed, and metadata is added. The registry manifest digest therefore cannot be checked locally. This is the reason cosign can't do this today (see the discussion in #2985).
+`docker save`, `podman save` and local image caches rewrite manifests: layers get decompressed or recompressed, and metadata is added. The registry manifest digest therefore cannot be checked locally.
 
 The **config digest** survives every one of those steps. It is the "Image ID" Docker and Podman show, and the config records the `diff_ids`, the SHA-256 hashes of every *uncompressed* layer. For a local image, kachow:
 
@@ -76,7 +91,7 @@ A modified layer fails step 2. A modified config (env, entrypoint, user, ...) fa
 
 ### Signature storage in registries
 
-Each signature is an OCI 1.1 artifact (`artifactType: application/vnd.kachow.bundle.v1+json`) whose `subject` is the signed image. It is found through the Referrers API, or through the standard `sha256-<digest>` tag fallback on older registries. The image itself is never modified. kachow coexists with cosign signatures on the same image.
+Each signature is an OCI 1.1 artifact (`artifactType: application/vnd.kachow.bundle.v1+json`) whose `subject` is the signed image. It is found through the Referrers API, or through the standard `sha256-<digest>` tag fallback on older registries. The image itself is never modified. Other artifacts attached to the same image (SBOMs, other signatures) are left alone.
 
 ### Hybrid ("composite") signatures
 
@@ -88,21 +103,29 @@ Each signature is an OCI 1.1 artifact (`artifactType: application/vnd.kachow.bun
 
 PEM files (`KACHOW PRIVATE KEY` / `KACHOW PUBLIC KEY`) with `Algorithm` and `Key-Id` headers. Private keys are encrypted with AES-256-GCM, using a PBKDF2-SHA256 key (600k iterations), with the algorithm name authenticated as associated data. An empty password stores the key unencrypted, with a warning.
 
+### Trusted timestamps
+
+After signing, kachow sends the SHA-256 of the signature to an RFC 3161 timestamp authority (default `http://timestamp.digicert.com`). The authority returns a signed token saying "this existed at time T", which is stored in the bundle next to the signature (`rfc3161Timestamp`). Plain HTTP is fine: the token is signed, and a random nonce prevents replay.
+
+When verifying, kachow checks that the token is for this exact signature, that it was signed by a timestamp authority certificate, and that this certificate chains to a trusted root at time T. The DigiCert root is built in, pinned by fingerprint and identical to the one in the OS trust stores, so it works offline too. Use `--timestamp-roots` for other authorities. A signature with an invalid timestamp is rejected. One with no timestamp is accepted unless `--require-timestamp` is set.
+
 ### Trusted dependencies only
 
 | Purpose | Source |
 |---|---|
 | ML-DSA (FIPS 204), Ed25519, AES-GCM, PBKDF2 | Go standard library |
-| SLH-DSA (FIPS 205) | `github.com/cloudflare/circl` (pure Go; the library Sigstore's policy accepts) |
-| Registry, tarball, OCI layout | `github.com/google/go-containerregistry` (the library cosign uses) |
+| SLH-DSA (FIPS 205) | `github.com/cloudflare/circl` (pure Go) |
+| Registry, tarball, OCI layout | `github.com/google/go-containerregistry` |
+| RFC 3161 timestamp tokens | `github.com/digitorus/timestamp` and `github.com/digitorus/pkcs7` |
 | Password prompt | `golang.org/x/term` |
 
 There's no CLI framework and no Docker client library. `docker-daemon:` / `podman:` call the engine's own `image save`.
 
 ## Known limitations (sketch)
 
-- **Key-based only.** No keyless/OIDC, transparency log, or trusted timestamps. `signedAt` is the signer's claim.
-- **Own formats.** Bundles are standard DSSE + in-toto. The composite signature encoding and key files are kachow-specific: not wire-compatible with Sigstore Bundle v2 or the IETF composite-signature drafts.
+- **Key-based only.** No keyless/OIDC or transparency log. `signedAt` is the signer's claim; the RFC 3161 timestamp is the trusted time.
+- **Timestamps are not post-quantum.** Timestamp authorities sign their tokens with RSA or ECDSA today.
+- **Own formats.** Bundles are standard DSSE + in-toto. The composite signature encoding and key files are kachow-specific: not wire-compatible with other signing tools or the IETF composite-signature drafts.
 - **`--skip-if-signed` race.** Two concurrent jobs can both sign. The result is a harmless duplicate, since registries offer no compare-and-swap.
 - **Local engines.** `docker-daemon:` / `podman:` export the whole image to a temp file, which is slow for large images. The Podman path hasn't been tested in this environment yet.
 - **Not handled yet.** Nested indexes, `oci-archive:` tar files (extract first, then use `oci:`), key rotation and revocation, and KMS/HSM keys.

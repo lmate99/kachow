@@ -16,7 +16,7 @@ func TestSignVerifyAllComponentsAndComposites(t *testing.T) {
 		"ml-dsa-87+slh-dsa-shake-128f+ed25519",
 	}
 	if !testing.Short() {
-		names = append(names, "slh-dsa-sha2-128s") // slow signing
+		names = append(names, "slh-dsa-sha2-128s")
 	}
 	msg := []byte("hello container")
 	for _, n := range names {
@@ -61,7 +61,7 @@ func TestCompositeRequiresEveryComponent(t *testing.T) {
 		for j := range parts {
 			bad[j] = bytes.Clone(parts[j])
 		}
-		bad[i][0] ^= 0xff // corrupt only one component
+		bad[i][0] ^= 0xff
 		err := k.Public().Verify(msg, encodeParts(bad))
 		if err == nil {
 			t.Fatalf("composite accepted with component %d corrupted", i)
@@ -69,8 +69,6 @@ func TestCompositeRequiresEveryComponent(t *testing.T) {
 	}
 }
 
-// A component signature lifted from a hybrid signature must not verify as a
-// standalone signature under the same key material.
 func TestStrippingAttackFails(t *testing.T) {
 	hybridAlg, _ := ParseAlgorithm("ml-dsa-65+ed25519")
 	hybrid, _ := GenerateKey(hybridAlg)
@@ -135,7 +133,7 @@ func TestKeyFileRoundTrip(t *testing.T) {
 			if _, err := ParsePrivateKey(privPEM, nil); err != ErrPasswordRequired {
 				t.Fatalf("missing password: got %v", err)
 			}
-			// Swapping the algorithm header must fail authentication.
+
 			swapped := strings.Replace(string(privPEM), "Algorithm: "+alg.Name(), "Algorithm: ml-dsa-87+slh-dsa-sha2-128f+ed25519", 1)
 			if _, err := ParsePrivateKey([]byte(swapped), []byte(pw)); err == nil {
 				t.Fatal("algorithm header swap not detected")

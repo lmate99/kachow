@@ -1,8 +1,3 @@
-// Package attach stores and finds kachow bundles in an OCI registry using the
-// OCI 1.1 referrers mechanism. Each signature is an OCI artifact manifest whose
-// `subject` is the signed image, so no tags are invented and the image itself
-// is never modified. For registries without the Referrers API,
-// go-containerregistry maintains the standard `sha256-<digest>` fallback tag.
 package attach
 
 import (
@@ -24,7 +19,7 @@ import (
 
 const (
 	emptyMediaType = "application/vnd.oci.empty.v1+json"
-	// Limits that keep a hostile registry from exhausting memory or time.
+
 	maxBundleSize = 1 << 20
 	maxReferrers  = 64
 )
@@ -37,8 +32,6 @@ type rawManifest struct {
 func (m rawManifest) RawManifest() ([]byte, error)        { return m.raw, nil }
 func (m rawManifest) MediaType() (types.MediaType, error) { return m.mt, nil }
 
-// Push uploads a bundle as an OCI artifact referring to subject and returns
-// the digest reference of the signature artifact.
 func Push(subject name.Digest, subjectDesc v1.Descriptor, bundle []byte, opts ...remote.Option) (name.Digest, error) {
 	repo := subject.Context()
 	cfg := static.NewLayer([]byte("{}"), emptyMediaType)
@@ -99,18 +92,13 @@ func descriptorOf(l v1.Layer) (v1.Descriptor, error) {
 	return v1.Descriptor{MediaType: mt, Digest: d, Size: sz}, nil
 }
 
-// Found is a bundle retrieved from a registry.
 type Found struct {
-	Source string // digest reference of the signature artifact
+	Source string
 	Bundle []byte
 }
 
-// List returns the kachow bundles attached to subject. Bundles are returned
-// unverified; the caller must verify them.
 func List(subject name.Digest, opts ...remote.Option) ([]Found, error) {
-	// No server-side artifactType filter: some registries derive a referrer's
-	// type from config.mediaType instead of the manifest's artifactType, and
-	// go-containerregistry would then drop our entries client-side.
+
 	idx, err := remote.Referrers(subject, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("list referrers of %s: %w", subject, err)
@@ -125,7 +113,7 @@ func List(subject name.Digest, opts ...remote.Option) ([]Found, error) {
 		switch d.ArtifactType {
 		case envelope.BundleMediaType, emptyMediaType, "":
 		default:
-			continue // some other artifact (SBOM, cosign signature, ...)
+			continue
 		}
 		if checked++; checked > maxReferrers {
 			break
@@ -168,7 +156,7 @@ func fetchBundle(ref name.Digest, opts ...remote.Option) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		rc, err := layer.Compressed() // digest-verified by go-containerregistry
+		rc, err := layer.Compressed()
 		if err != nil {
 			return nil, err
 		}

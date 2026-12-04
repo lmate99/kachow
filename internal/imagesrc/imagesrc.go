@@ -1,13 +1,3 @@
-// Package imagesrc resolves image targets from a registry or from offline
-// sources (docker/podman archives, OCI layouts, and local docker/podman caches).
-//
-// Target syntax (transport prefixes follow skopeo/podman conventions):
-//
-//	registry.example.com/app:1.0      registry (default; docker:// prefix optional)
-//	docker-archive:/path/image.tar    output of `docker save` / `podman save`
-//	oci:/path/layout[@sha256:...]     OCI image layout directory
-//	docker-daemon:app:1.0             image in the local Docker cache
-//	podman:app:1.0                    image in the local Podman cache
 package imagesrc
 
 import (
@@ -29,7 +19,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
-// Kind is the transport of a target.
 type Kind string
 
 const (
@@ -40,16 +29,14 @@ const (
 	Podman        Kind = "podman"
 )
 
-// Target is a parsed image target.
 type Target struct {
 	Kind   Kind
-	Raw    string         // as given by the user, without the prefix
-	Ref    name.Reference // Registry, DockerDaemon, Podman
-	Path   string         // DockerArchive, OCILayout
-	Digest string         // OCILayout optional @digest selector
+	Raw    string
+	Ref    name.Reference
+	Path   string
+	Digest string
 }
 
-// IsLocal reports whether the image content is available locally (offline).
 func (t *Target) IsLocal() bool { return t.Kind != Registry }
 
 func (t *Target) String() string {
@@ -59,7 +46,6 @@ func (t *Target) String() string {
 	return string(t.Kind) + ":" + t.Raw
 }
 
-// Parse parses a target string.
 func Parse(s string, opts ...name.Option) (*Target, error) {
 	kind, rest := Registry, strings.TrimPrefix(s, "docker://")
 	for _, k := range []Kind{DockerArchive, OCILayout, DockerDaemon, Podman} {
@@ -74,7 +60,7 @@ func Parse(s string, opts ...name.Option) (*Target, error) {
 	t := &Target{Kind: kind, Raw: rest}
 	switch kind {
 	case Registry, DockerDaemon, Podman:
-		// A leading '-' would be read as a flag by the docker/podman CLI.
+
 		if strings.HasPrefix(rest, "-") {
 			return nil, fmt.Errorf("invalid image reference %q", rest)
 		}
@@ -95,7 +81,6 @@ func Parse(s string, opts ...name.Option) (*Target, error) {
 	return t, nil
 }
 
-// Image is one platform image with its identifying digests.
 type Image struct {
 	Img            v1.Image
 	Platform       string
@@ -103,27 +88,18 @@ type Image struct {
 	ConfigDigest   string
 }
 
-// Local is the result of loading a local target.
 type Local struct {
-	// SubjectDigest is the digest of the top-level manifest or index. For
-	// docker-archive / daemon sources it is computed locally and is not the
-	// registry digest, which is why verification binds to config digests.
 	SubjectDigest string
 	Images        []Image
 	cleanup       func()
 }
 
-// Close releases temporary files.
 func (l *Local) Close() {
 	if l.cleanup != nil {
 		l.cleanup()
 	}
 }
 
-// LoadLocal loads a local target and verifies that its content is intact:
-// the config digest is recomputed from the raw bytes and every layer is
-// decompressed and hashed against the diff_ids recorded in the config. This
-// is what makes it safe to bind a signature to the config digest.
 func LoadLocal(ctx context.Context, t *Target) (*Local, error) {
 	l := &Local{}
 	var imgs []v1.Image
@@ -170,9 +146,6 @@ func LoadLocal(ctx context.Context, t *Target) (*Local, error) {
 	return l, nil
 }
 
-// saveFromEngine exports an image from the local docker/podman cache using the
-// engine's own CLI (`<engine> image save`), so no daemon API client or socket
-// configuration is needed and podman works rootless.
 func saveFromEngine(ctx context.Context, engine, ref string) (string, func(), error) {
 	bin := "docker"
 	if engine == string(Podman) {
@@ -247,7 +220,7 @@ func loadLayout(t *Target) ([]v1.Image, string, error) {
 		var imgs []v1.Image
 		for _, c := range children.Manifests {
 			if !c.MediaType.IsImage() {
-				continue // nested indexes are not supported in this sketch
+				continue
 			}
 			img, err := idx.Image(c.Digest)
 			if err != nil {
@@ -267,7 +240,6 @@ func loadLayout(t *Target) ([]v1.Image, string, error) {
 	return []v1.Image{img}, desc.Digest.String(), nil
 }
 
-// inspect computes an image's digests and verifies its content.
 func inspect(img v1.Image) (Image, error) {
 	rawCfg, err := img.RawConfigFile()
 	if err != nil {
@@ -303,8 +275,6 @@ func inspect(img v1.Image) (Image, error) {
 	}, nil
 }
 
-// checkLayer hashes the uncompressed layer content and compares it with the
-// diff_id from the config, independently of what the archive claims.
 func checkLayer(layer v1.Layer, want v1.Hash) error {
 	if want.Algorithm != "sha256" {
 		return fmt.Errorf("unsupported diff_id algorithm %q", want.Algorithm)
@@ -335,16 +305,12 @@ func platformOf(cfg *v1.ConfigFile) string {
 	return p
 }
 
-// Remote is a resolved registry target.
 type Remote struct {
 	Ref        name.Digest
-	Descriptor v1.Descriptor // of the manifest or index (used as signature subject)
-	Images     []Image       // Img is nil; digests only
+	Descriptor v1.Descriptor
+	Images     []Image
 }
 
-// ResolveRemote resolves a registry reference to a digest and lists the images
-// it covers (one per platform for an index). Only manifests are fetched, except
-// for a single image, whose small config blob is read to learn its platform.
 func ResolveRemote(ref name.Reference, opts ...remote.Option) (*Remote, error) {
 	desc, err := remote.Get(ref, opts...)
 	if err != nil {

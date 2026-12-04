@@ -21,7 +21,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 
+	"github.com/lmate99/kachow/internal/envelope"
 	"github.com/lmate99/kachow/internal/pqcrypto"
+	"github.com/lmate99/kachow/internal/tsa/tsatest"
 )
 
 var ctx = context.Background()
@@ -122,14 +124,13 @@ func TestRegistrySignVerify(t *testing.T) {
 			if got := v.Signatures[0].Algorithm; got != "ml-dsa-65+ed25519" {
 				t.Errorf("algorithm %q", got)
 			}
-			// Trust list with an extra key still verifies.
+
 			mustVerify(t, VerifyOptions{Target: ref, Keys: []*pqcrypto.PublicKey{other.Public(), key.Public()}})
 			mustVerify(t, VerifyOptions{Target: ref, Keys: []*pqcrypto.PublicKey{key.Public()}, Annotations: map[string]string{"env": "prod"}})
 
 			mustFail(t, VerifyOptions{Target: ref, Keys: []*pqcrypto.PublicKey{other.Public()}}, "no signature verified")
 			mustFail(t, VerifyOptions{Target: ref, Keys: []*pqcrypto.PublicKey{key.Public()}, Annotations: map[string]string{"env": "dev"}}, "annotation")
 
-			// A different image in the same repo must not verify with this signature.
 			ref2 := strings.Replace(ref, ":v1", ":v2", 1)
 			pushImage(t, ref2)
 			mustFail(t, VerifyOptions{Target: ref2, Keys: []*pqcrypto.PublicKey{key.Public()}}, "no kachow signatures")
@@ -143,16 +144,15 @@ func TestSkipIfSigned(t *testing.T) {
 	key := newKey(t, "ml-dsa-65+ed25519")
 	other := newKey(t, "ml-dsa-65")
 
-	// Unsigned image: signs normally.
 	if res := sign(t, SignOptions{Target: ref, Key: key, Upload: true, SkipIfSigned: true}); res.Skipped {
 		t.Fatal("skipped an unsigned image")
 	}
-	// Second run with the same key: skipped.
+
 	res := sign(t, SignOptions{Target: ref, Key: key, Upload: true, SkipIfSigned: true})
 	if !res.Skipped || !strings.Contains(res.SkipReason, "already signed by") {
 		t.Fatalf("not skipped: %+v", res)
 	}
-	// A signature by ANOTHER key must not block signing with this key.
+
 	if res := sign(t, SignOptions{Target: ref, Key: other, Upload: true, SkipIfSigned: true}); res.Skipped {
 		t.Fatal("skipped because of a different key's signature")
 	}
@@ -175,7 +175,7 @@ func TestSkipIfSignedIgnoresSignatureForOtherImage(t *testing.T) {
 	}
 	bundle := filepath.Join(dir, "sig.json")
 	sign(t, SignOptions{Target: "docker-archive:" + a, Key: key, BundlePath: bundle})
-	// The bundle file exists but signs image a; signing b must not be skipped.
+
 	if res := sign(t, SignOptions{Target: "docker-archive:" + b, Key: key, BundlePath: bundle, SkipIfSigned: true}); res.Skipped {
 		t.Fatal("skipped because a bundle for a different image existed")
 	}
@@ -193,8 +193,6 @@ func TestMultiArchIndex(t *testing.T) {
 	}
 	mustVerify(t, VerifyOptions{Target: ref, Keys: []*pqcrypto.PublicKey{key.Public()}})
 
-	// A single platform image, addressed by its own digest, verifies against
-	// the signature published for the index.
 	im, _ := idx.IndexManifest()
 	child := host + "/multi@" + im.Manifests[1].Digest.String()
 	v := mustVerify(t, VerifyOptions{Target: child, Keys: []*pqcrypto.PublicKey{key.Public()}, SignaturesFrom: ref})
@@ -202,7 +200,6 @@ func TestMultiArchIndex(t *testing.T) {
 		t.Errorf("matched by %q", v.Signatures[0].MatchedBy)
 	}
 
-	// Offline: the whole index as an OCI layout.
 	bundle := filepath.Join(t.TempDir(), "sig.json")
 	sign(t, SignOptions{Target: ref, Key: key, BundlePath: bundle})
 	dir := filepath.Join(t.TempDir(), "layout")
@@ -216,8 +213,6 @@ func TestMultiArchIndex(t *testing.T) {
 	mustVerify(t, VerifyOptions{Target: "oci:" + dir, Keys: []*pqcrypto.PublicKey{key.Public()}, BundlePaths: []string{bundle}})
 }
 
-// The air-gapped flow from cosign#2985: sign in the registry, move the image
-// as a `docker save` archive, verify offline with the bundle file.
 func TestOfflineDockerArchive(t *testing.T) {
 	ref := newRegistry(t, true) + "/app:v1"
 	img := pushImage(t, ref)
@@ -237,10 +232,9 @@ func TestOfflineDockerArchive(t *testing.T) {
 	if !strings.Contains(v.Signatures[0].MatchedBy, "config digest") {
 		t.Errorf("matched by %q", v.Signatures[0].MatchedBy)
 	}
-	// Local image, signatures fetched from the registry.
+
 	mustVerify(t, VerifyOptions{Target: "docker-archive:" + archive, Keys: keys, SignaturesFrom: ref})
 
-	// Local target without any signature source is an error, not a pass.
 	mustFail(t, VerifyOptions{Target: "docker-archive:" + archive, Keys: keys}, "needs --bundle")
 
 	t.Run("tampered layer", func(t *testing.T) {
@@ -261,7 +255,7 @@ func TestOfflineDockerArchive(t *testing.T) {
 		bad := filepath.Join(dir, "bad-config.tar")
 		rewriteTar(t, archive, bad, func(name string, data []byte) []byte {
 			if strings.HasPrefix(name, "sha256:") {
-				// Still valid JSON with the same diff_ids, but different bytes.
+
 				return append(data, '\n')
 			}
 			return data
@@ -272,7 +266,7 @@ func TestOfflineDockerArchive(t *testing.T) {
 	t.Run("tampered bundle", func(t *testing.T) {
 		b, _ := os.ReadFile(bundle)
 		badBundle := filepath.Join(dir, "bad.sig.json")
-		// Flip one character in the base64 payload.
+
 		s := string(b)
 		i := strings.Index(s, `"payload": "`) + len(`"payload": "`) + 10
 		flipped := s[:i] + string(s[i]^1) + s[i+1:]
@@ -281,7 +275,6 @@ func TestOfflineDockerArchive(t *testing.T) {
 	})
 }
 
-// Sign a local image with no registry at all (air-gapped build machine).
 func TestSignLocalOnly(t *testing.T) {
 	dir := t.TempDir()
 	img, _ := random.Image(256, 2)
@@ -298,7 +291,6 @@ func TestSignLocalOnly(t *testing.T) {
 	bundle := filepath.Join(dir, "sig.json")
 	sign(t, SignOptions{Target: "docker-archive:" + archive, Key: key, BundlePath: bundle})
 
-	// The same image exported as an OCI layout verifies with the same bundle.
 	lay := filepath.Join(dir, "layout")
 	p, _ := layout.Write(lay, empty.Index)
 	if err := p.AppendImage(img); err != nil {
@@ -344,4 +336,47 @@ func rewriteTar(t *testing.T, src, dst string, f func(name string, data []byte) 
 		tw.Write(data)
 	}
 	tw.Close()
+}
+
+func TestTrustedTimestamp(t *testing.T) {
+	srv := tsatest.New(t)
+	ref := newRegistry(t, true) + "/app:v1"
+	pushImage(t, ref)
+	key := newKey(t, "ml-dsa-65+ed25519")
+	keys := []*pqcrypto.PublicKey{key.Public()}
+	trust := Common{TSARoots: srv.Roots}
+	dir := t.TempDir()
+	stamped := filepath.Join(dir, "stamped.json")
+
+	res := sign(t, SignOptions{Common: trust, Target: ref, Key: key, BundlePath: stamped, Upload: true, TimestampURL: srv.URL})
+	if res.Timestamp == nil || !res.Timestamp.Time.Equal(srv.Now) {
+		t.Fatalf("no timestamp in sign result: %+v", res.Timestamp)
+	}
+
+	v := mustVerify(t, VerifyOptions{Common: trust, Target: ref, Keys: keys, RequireTimestamp: true})
+	if v.Signatures[0].Timestamp == nil || v.Signatures[0].TSA != "Test TSA" {
+		t.Fatalf("timestamp not reported: %+v", v.Signatures[0])
+	}
+
+	mustFail(t, VerifyOptions{Target: ref, Keys: keys}, "timestamp is invalid")
+
+	plain := filepath.Join(dir, "plain.json")
+	sign(t, SignOptions{Target: ref, Key: key, BundlePath: plain, Upload: false})
+	mustVerify(t, VerifyOptions{Common: trust, Target: ref, Keys: keys, BundlePaths: []string{plain}})
+	mustFail(t, VerifyOptions{Common: trust, Target: ref, Keys: keys, BundlePaths: []string{plain}, RequireTimestamp: true}, "no trusted timestamp")
+
+	a, _ := os.ReadFile(stamped)
+	b, _ := os.ReadFile(plain)
+	ea, _ := envelope.Parse(a)
+	eb, _ := envelope.Parse(b)
+	eb.Signatures[0].Timestamp = ea.Signatures[0].Timestamp
+	moved, _ := eb.Marshal()
+	movedPath := filepath.Join(dir, "moved.json")
+	os.WriteFile(movedPath, moved, 0o644)
+	mustFail(t, VerifyOptions{Common: trust, Target: ref, Keys: keys, BundlePaths: []string{movedPath}}, "different data")
+
+	_, err := Sign(ctx, SignOptions{Target: ref, Key: key, Upload: true, TimestampURL: "http://127.0.0.1:1/tsr"})
+	if err == nil || !strings.Contains(err.Error(), "--timestamp off") {
+		t.Fatalf("unreachable timestamp server: got %v", err)
+	}
 }

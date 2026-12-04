@@ -1,8 +1,8 @@
-// Package core implements kachow's sign and verify operations.
 package core
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -17,13 +17,14 @@ import (
 	"github.com/lmate99/kachow/internal/envelope"
 	"github.com/lmate99/kachow/internal/imagesrc"
 	"github.com/lmate99/kachow/internal/pqcrypto"
+	"github.com/lmate99/kachow/internal/tsa"
 )
 
-// Common options for talking to registries.
 type Common struct {
 	NameOpts   []name.Option
 	RemoteOpts []remote.Option
-	Log        io.Writer // progress messages; nil discards
+	Log        io.Writer
+	TSARoots   *x509.CertPool
 }
 
 func (c *Common) logf(format string, a ...any) {
@@ -32,13 +33,12 @@ func (c *Common) logf(format string, a ...any) {
 	}
 }
 
-// identity is what a signature must bind to for a given target.
 type identity struct {
 	target        *imagesrc.Target
 	subjectName   string
-	subjectDigest string // manifest/index digest (registry) or locally computed digest
+	subjectDigest string
 	images        []imagesrc.Image
-	remote        *imagesrc.Remote // registry targets only
+	remote        *imagesrc.Remote
 }
 
 func resolve(ctx context.Context, c *Common, targetStr string) (*identity, func(), error) {
@@ -72,12 +72,6 @@ func resolve(ctx context.Context, c *Common, targetStr string) (*identity, func(
 	}, l.Close, nil
 }
 
-// binds reports whether a verified statement covers the target, and how.
-//
-// Registry targets bind by manifest/index digest: the registry content is
-// addressed by that digest. Local targets bind by config digest, because
-// `docker save`, `podman save` and local caches rewrite manifests; the config
-// digest is stable and LoadLocal has already checked every layer against it.
 func (id *identity) binds(st *envelope.Statement) (string, bool) {
 	if !id.target.IsLocal() {
 		for _, s := range st.Subject {
@@ -109,20 +103,17 @@ func (id *identity) binds(st *envelope.Statement) (string, bool) {
 	return "config digest (image ID) " + strings.Join(got, ", "), true
 }
 
-// ---------------------------------------------------------------- sign
-
-// SignOptions configures Sign.
 type SignOptions struct {
 	Common
 	Target       string
 	Key          *pqcrypto.PrivateKey
-	BundlePath   string // also write the bundle to this file
-	Upload       bool   // attach the signature in the registry (registry targets)
+	BundlePath   string
+	Upload       bool
 	SkipIfSigned bool
 	Annotations  map[string]string
+	TimestampURL string
 }
 
-// SignResult reports what Sign did.
 type SignResult struct {
 	Skipped    bool
 	SkipReason string
@@ -132,9 +123,9 @@ type SignResult struct {
 	Algorithm  string
 	BundlePath string
 	Pushed     string
+	Timestamp  *tsa.Result
 }
 
-// Sign signs a target.
 func Sign(ctx context.Context, o SignOptions) (*SignResult, error) {
 	t, err := imagesrc.Parse(o.Target, o.NameOpts...)
 	if err != nil {
@@ -167,10 +158,7 @@ func Sign(ctx context.Context, o SignOptions) (*SignResult, error) {
 		}
 		trusted := []*pqcrypto.PublicKey{o.Key.Public()}
 		for _, b := range existing {
-			// "Already signed" means a signature that VERIFIES with this key
-			// and covers this image. Mere presence of some signature, or one
-			// from another key, must never block signing (cosign#5215).
-			if v, _ := checkBundle(b, id, trusted, nil); v != nil {
+			if v, _ := checkBundle(b, id, trusted, policy{roots: o.TSARoots}); v != nil {
 				res.Skipped = true
 				res.SkipReason = fmt.Sprintf("already signed by %s (%s)", res.KeyID, b.Source)
 				return res, nil
@@ -198,6 +186,15 @@ func Sign(ctx context.Context, o SignOptions) (*SignResult, error) {
 	env, err := envelope.Sign(st, o.Key)
 	if err != nil {
 		return nil, err
+	}
+	if o.TimestampURL != "" {
+		o.logf("Requesting trusted timestamp from %s...", o.TimestampURL)
+		token, ts, err := tsa.Request(ctx, o.TimestampURL, env.Signatures[0].Sig, o.TSARoots)
+		if err != nil {
+			return nil, fmt.Errorf("timestamp from %s failed: %w (use --timestamp off to sign without one, e.g. offline)", o.TimestampURL, err)
+		}
+		env.Signatures[0].Timestamp = token
+		res.Timestamp = ts
 	}
 	bundle, err := env.Marshal()
 	if err != nil {
@@ -238,24 +235,16 @@ func gatherForSkip(id *identity, o SignOptions) ([]sourcedBundle, error) {
 	return out, nil
 }
 
-// ---------------------------------------------------------------- verify
-
-// VerifyOptions configures Verify.
 type VerifyOptions struct {
 	Common
-	Target string
-	Keys   []*pqcrypto.PublicKey
-	// BundlePaths are bundle files to check (offline verification).
-	BundlePaths []string
-	// SignaturesFrom is a registry reference whose attached signatures are
-	// checked, e.g. verify a docker-daemon: image against signatures published
-	// for registry.example.com/app:1.0.
-	SignaturesFrom string
-	// Annotations that a signature must carry (-a k=v).
-	Annotations map[string]string
+	Target           string
+	Keys             []*pqcrypto.PublicKey
+	BundlePaths      []string
+	SignaturesFrom   string
+	Annotations      map[string]string
+	RequireTimestamp bool
 }
 
-// Verified describes one signature that passed every check.
 type Verified struct {
 	Source      string            `json:"source"`
 	KeyID       string            `json:"keyId"`
@@ -264,19 +253,18 @@ type Verified struct {
 	SignedName  string            `json:"signedName"`
 	SignedAt    time.Time         `json:"signedAt"`
 	Annotations map[string]string `json:"annotations,omitempty"`
+	Timestamp   *time.Time        `json:"timestamp,omitempty"`
+	TSA         string            `json:"timestampAuthority,omitempty"`
 }
 
-// VerifyResult is the outcome of Verify.
 type VerifyResult struct {
 	Target     string           `json:"target"`
 	Images     []imagesrc.Image `json:"-"`
 	Signatures []Verified       `json:"signatures"`
 }
 
-// ErrNotVerified is wrapped by Verify when no signature passed.
 var ErrNotVerified = errors.New("verification failed")
 
-// Verify checks that the target carries at least one valid signature from a trusted key.
 func Verify(ctx context.Context, o VerifyOptions) (*VerifyResult, error) {
 	if len(o.Keys) == 0 {
 		return nil, errors.New("at least one --key is required")
@@ -306,7 +294,7 @@ func Verify(ctx context.Context, o VerifyOptions) (*VerifyResult, error) {
 	res := &VerifyResult{Target: id.target.String(), Images: id.images}
 	var reasons []string
 	for _, b := range bundles {
-		v, err := checkBundle(b, id, o.Keys, o.Annotations)
+		v, err := checkBundle(b, id, o.Keys, policy{annotations: o.Annotations, requireTimestamp: o.RequireTimestamp, roots: o.TSARoots})
 		if err != nil {
 			reasons = append(reasons, fmt.Sprintf("%s: %v", b.Source, err))
 			continue
@@ -361,16 +349,28 @@ func gatherForVerify(id *identity, o VerifyOptions) ([]sourcedBundle, error) {
 	return out, nil
 }
 
-// checkBundle runs every check on one bundle: signature, payload type,
-// binding to the target, and required annotations.
-func checkBundle(b sourcedBundle, id *identity, keys []*pqcrypto.PublicKey, wantAnn map[string]string) (*Verified, error) {
+type policy struct {
+	annotations      map[string]string
+	requireTimestamp bool
+	roots            *x509.CertPool
+}
+
+func checkBundle(b sourcedBundle, id *identity, keys []*pqcrypto.PublicKey, p policy) (*Verified, error) {
 	env, err := envelope.Parse(b.Data)
 	if err != nil {
 		return nil, err
 	}
-	st, key, err := env.Verify(keys)
+	st, key, sig, err := env.Verify(keys)
 	if err != nil {
 		return nil, err
+	}
+	var ts *tsa.Result
+	if len(sig.Timestamp) > 0 {
+		if ts, err = tsa.Verify(sig.Timestamp, sig.Sig, p.roots); err != nil {
+			return nil, fmt.Errorf("valid signature, but its timestamp is invalid: %w", err)
+		}
+	} else if p.requireTimestamp {
+		return nil, errors.New("valid signature, but it has no trusted timestamp (--require-timestamp)")
 	}
 	how, ok := id.binds(st)
 	if !ok {
@@ -380,7 +380,7 @@ func checkBundle(b sourcedBundle, id *identity, keys []*pqcrypto.PublicKey, want
 		}
 		return nil, fmt.Errorf("valid signature, but for a different image (signed configs: %s)", strings.Join(signed, ", "))
 	}
-	for k, v := range wantAnn {
+	for k, v := range p.annotations {
 		if got, ok := st.Predicate.Annotations[k]; !ok || got != v {
 			return nil, fmt.Errorf("valid signature, but annotation %s=%q is missing", k, v)
 		}
@@ -389,7 +389,7 @@ func checkBundle(b sourcedBundle, id *identity, keys []*pqcrypto.PublicKey, want
 	if len(st.Subject) > 0 {
 		signedName = st.Subject[0].Name
 	}
-	return &Verified{
+	v := &Verified{
 		Source:      b.Source,
 		KeyID:       key.KeyID(),
 		Algorithm:   key.Algorithm().Name(),
@@ -397,5 +397,9 @@ func checkBundle(b sourcedBundle, id *identity, keys []*pqcrypto.PublicKey, want
 		SignedName:  signedName,
 		SignedAt:    st.Predicate.SignedAt,
 		Annotations: st.Predicate.Annotations,
-	}, nil
+	}
+	if ts != nil {
+		v.Timestamp, v.TSA = &ts.Time, ts.Authority
+	}
+	return v, nil
 }

@@ -4,6 +4,8 @@ go 1.27.4
 
 require (
 	github.com/cloudflare/circl v1.6.5
+	github.com/digitorus/pkcs7 v0.0.0-20260914070511-d678ea5ea03f
+	github.com/digitorus/timestamp v0.0.0-20260914073129-b4b58b92aa51
 	github.com/google/go-containerregistry v0.22.1
 	golang.org/x/term v0.48.0
 )

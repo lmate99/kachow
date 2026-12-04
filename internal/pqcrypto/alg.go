@@ -1,14 +1,3 @@
-// Package pqcrypto implements the signature algorithms kachow supports and the
-// composite ("hybrid") construction that combines several of them.
-//
-// Every key in kachow is a composite of one or more components. A plain
-// ML-DSA-65 key is simply a composite with one component. A composite
-// signature is valid only if EVERY component signature is valid (logical AND),
-// so an attacker has to break all of the underlying hardness assumptions.
-//
-// Implementations come only from:
-//   - Go standard library: crypto/mldsa (FIPS 204), crypto/ed25519 (RFC 8032)
-//   - Cloudflare CIRCL: sign/slhdsa (FIPS 205), pure Go
 package pqcrypto
 
 import (
@@ -17,14 +6,11 @@ import (
 	"strings"
 )
 
-// component is one signature algorithm inside a composite key.
 type component interface {
-	// Name is the canonical algorithm name, e.g. "ml-dsa-65".
 	Name() string
-	// Family groups algorithms by hardness assumption, used to reject
-	// composites that combine two parameter sets of the same family.
+
 	Family() string
-	// PQ reports whether the algorithm is believed quantum resistant.
+
 	PQ() bool
 	PublicKeySize() int
 	SignatureSize() int
@@ -39,7 +25,6 @@ var registry = map[string]component{}
 
 func register(c component) { registry[c.Name()] = c }
 
-// AlgorithmInfo describes an algorithm for display.
 type AlgorithmInfo struct {
 	Name          string
 	Family        string
@@ -48,7 +33,6 @@ type AlgorithmInfo struct {
 	SignatureSize int
 }
 
-// Components lists every single-component algorithm.
 func Components() []AlgorithmInfo {
 	out := make([]AlgorithmInfo, 0, len(registry))
 	for _, c := range registry {
@@ -63,11 +47,8 @@ func Components() []AlgorithmInfo {
 	return out
 }
 
-// DefaultAlgorithm is a hybrid of a lattice scheme and a classical scheme:
-// it stays secure as long as either ML-DSA or Ed25519 is unbroken.
 const DefaultAlgorithm = "ml-dsa-65+ed25519"
 
-// Recommended composites shown by `kachow algorithms`.
 var Recommended = []struct{ Name, Why string }{
 	{"ml-dsa-65+ed25519", "default: lattice + classical hybrid, ~3.4 KB signatures"},
 	{"ml-dsa-65+slh-dsa-sha2-128s", "two independent PQ families (lattice + hash), survives a lattice break even with a quantum computer"},
@@ -75,13 +56,11 @@ var Recommended = []struct{ Name, Why string }{
 	{"slh-dsa-sha2-128s", "hash-based only: most conservative assumptions, slow signing"},
 }
 
-// Algorithm is a parsed composite algorithm name such as "ml-dsa-65+ed25519".
 type Algorithm struct {
 	name  string
 	parts []component
 }
 
-// ParseAlgorithm parses and validates a composite algorithm name.
 func ParseAlgorithm(name string) (*Algorithm, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
@@ -107,10 +86,8 @@ func ParseAlgorithm(name string) (*Algorithm, error) {
 	return alg, nil
 }
 
-// Name returns the canonical composite name.
 func (a *Algorithm) Name() string { return a.name }
 
-// PQ reports whether at least one component is post-quantum.
 func (a *Algorithm) PQ() bool {
 	for _, c := range a.parts {
 		if c.PQ() {
@@ -120,7 +97,6 @@ func (a *Algorithm) PQ() bool {
 	return false
 }
 
-// SignatureSize is the encoded composite signature size in bytes.
 func (a *Algorithm) SignatureSize() int {
 	n := 0
 	for _, c := range a.parts {
